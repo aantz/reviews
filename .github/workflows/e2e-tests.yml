@@ -1,0 +1,73 @@
+name: E2E Tests (@test) (Playwright)
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  e2e-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    env:
+      WEB_URL: http://localhost:4321
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Start application (docker compose)
+        run: |
+          docker compose -f compose.yml up -d --build
+          docker compose ps
+
+      - name: Wait for frontend
+        run: |
+          for i in {1..60}; do
+            if curl -fsS "$WEB_URL" >/dev/null; then
+              echo "Frontend is up!"
+              exit 0
+            fi
+            echo "Waiting for frontend... ($i)"
+            sleep 2
+          done
+          echo "Frontend did not become ready in time"
+          docker compose logs --no-color
+          exit 1
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: submission/e2e-tests/package-lock.json
+
+      - name: Install E2E deps
+        working-directory: submission/e2e-tests
+        run: npm ci
+
+      - name: Install Playwright browsers
+        working-directory: submission/e2e-tests
+        run: npx playwright install --with-deps
+
+      - name: Run tests tagged @test
+        working-directory: submission/e2e-tests
+        env:
+          BASE_URL: ${{ env.WEB_URL }}
+        run: |
+          npx playwright test --grep "@test"
+
+      - name: Upload Playwright report (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-test
+          path: |
+            submission/e2e-tests/playwright-report
+            submission/e2e-tests/test-results
+          if-no-files-found: ignore
+
+      - name: Stop application
+        if: always()
+        run: docker compose -f compose.yml down -v
